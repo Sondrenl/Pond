@@ -4,7 +4,7 @@ use std::ffi::c_char;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-extern "C" {
+unsafe extern "C" {
     fn object_getClass(obj: *mut AnyObject) -> *mut AnyClass;
     fn class_replaceMethod(
         cls: *mut AnyClass,

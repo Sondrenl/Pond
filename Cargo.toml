@@ -1,23 +1,25 @@
 [package]
 name = "pond"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 authors = ["Sondre Lassen"]
 description = "Minimal, resource-efficient interactive transparent virtual koi pond for macOS"
 
 [dependencies]
 winit = { version = "0.30.13" }
-tiny-skia = { version = "0.11.4" }
-core-graphics = { version = "0.23.2" }
-objc2 = { version = "0.5.3" }
-objc2-foundation = { version = "0.2.2" }
-objc2-app-kit = { version = "0.2.2", features = [
+tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd"] }
+objc2 = { version = "0.6.5" }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSGeometry",
+    "objc2-core-foundation",
+] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "bitflags",
     "NSWindow",
     "NSColor",
-    "NSView",
-    "NSScreen",
-    "NSApplication",
-    "NSResponder"
+    "NSResponder",
 ] }
 
 [profile.release]

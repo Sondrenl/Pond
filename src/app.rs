@@ -11,13 +11,17 @@ use crate::mac_window::configure_macos_window;
 use crate::render::PondRenderer;
 use crate::simulation::PondWorld;
 
+/// Application coordinator managing window lifecycle, adaptive frame pacing,
+/// and occlusion-based battery saving.
 pub struct PondApp {
     window: Option<Arc<Window>>,
     renderer: Option<PondRenderer>,
     world: Option<PondWorld>,
     last_frame_time: Instant,
+    last_interaction_time: Instant,
     scale_factor: f32,
     cursor_pos: (f32, f32),
+    is_occluded: bool,
 }
 
 impl PondApp {
@@ -27,8 +31,10 @@ impl PondApp {
             renderer: None,
             world: None,
             last_frame_time: Instant::now(),
+            last_interaction_time: Instant::now(),
             scale_factor: 1.0,
             cursor_pos: (0.0, 0.0),
+            is_occluded: false,
         }
     }
 }
@@ -55,9 +61,10 @@ impl ApplicationHandler for PondApp {
         let monitor_position = primary_monitor.position();
         let display_scale = primary_monitor.scale_factor() as f32;
 
-        // Size internal buffer for ultra-lean memory (< 20 MB RAM)
+        // Size internal buffer for ultra-lean memory (< 20 MB RAM), aligned to 16px (64-byte rows)
+        // once at the app boundary so PondApp, PondWorld, and PondRenderer share one exact width.
         let base_w = (physical_size.width as f32 / display_scale).round() as u32;
-        let logical_width = (base_w * 4 / 5).max(800);
+        let logical_width = ((base_w * 4 / 5).max(800) + 15) & !15;
         let base_h = (physical_size.height as f32 / display_scale).round() as u32;
         let logical_height = (base_h * 4 / 5).max(600);
         self.scale_factor = (physical_size.width as f32) / (logical_width as f32);
@@ -82,15 +89,9 @@ impl ApplicationHandler for PondApp {
         // 3. Configure native macOS AppKit properties (window level, focus, collection behavior)
         configure_macos_window(&window);
 
-        // 4. Initialize CoreAnimation / CoreGraphics CALayer renderer
-        let renderer = PondRenderer::new(
-            window.clone(),
-            physical_size.width,
-            physical_size.height,
-            logical_width,
-            logical_height,
-        )
-        .expect("Failed to initialize CALayer graphics pipeline");
+        // 4. Initialize zero-copy hardware IOSurface CALayer renderer
+        let renderer = PondRenderer::new(window.clone(), logical_width, logical_height)
+            .expect("Failed to initialize IOSurface graphics pipeline");
 
         // 5. Initialize koi pond simulation world
         let world = PondWorld::new(logical_width as f32, logical_height as f32);
@@ -99,6 +100,7 @@ impl ApplicationHandler for PondApp {
         self.renderer = Some(renderer);
         self.world = Some(world);
         self.last_frame_time = Instant::now();
+        self.last_interaction_time = Instant::now();
     }
 
     fn window_event(
@@ -108,7 +110,23 @@ impl ApplicationHandler for PondApp {
         event: WindowEvent,
     ) {
         match event {
+            WindowEvent::Occluded(occluded) => {
+                // When completely covered by other windows or full-screen apps,
+                // pause drawing to consume 0.0% CPU and zero battery.
+                self.is_occluded = occluded;
+                if !occluded {
+                    self.last_frame_time = Instant::now();
+                    if let Some(w) = self.window.as_ref() {
+                        w.request_redraw();
+                    }
+                }
+            }
+
             WindowEvent::RedrawRequested => {
+                if self.is_occluded {
+                    return;
+                }
+
                 let now = Instant::now();
                 let dt = now
                     .duration_since(self.last_frame_time)
@@ -129,8 +147,9 @@ impl ApplicationHandler for PondApp {
                 let base_scale = scale_factor as f32;
                 if let Some(w) = self.window.as_ref() {
                     let phys_w = w.inner_size().width as f32;
-                    let log_w = (phys_w / base_scale * 0.8).max(800.0);
-                    self.scale_factor = phys_w / log_w;
+                    let raw_log_w = ((phys_w / base_scale) * 0.8).round() as u32;
+                    let log_w = (raw_log_w.max(800) + 15) & !15;
+                    self.scale_factor = phys_w / (log_w as f32);
                 }
             }
 
@@ -138,6 +157,7 @@ impl ApplicationHandler for PondApp {
                 let logical_x = position.x as f32 / self.scale_factor;
                 let logical_y = position.y as f32 / self.scale_factor;
                 self.cursor_pos = (logical_x, logical_y);
+                self.last_interaction_time = Instant::now();
 
                 if let Some(world) = self.world.as_mut() {
                     world.set_cursor(Some(self.cursor_pos));
@@ -155,6 +175,7 @@ impl ApplicationHandler for PondApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                self.last_interaction_time = Instant::now();
                 if let Some(world) = self.world.as_mut() {
                     world.handle_click(self.cursor_pos.0, self.cursor_pos.1);
                 }
@@ -164,11 +185,20 @@ impl ApplicationHandler for PondApp {
             }
 
             WindowEvent::Resized(new_size) => {
-                let logical_w = (new_size.width as f32 / self.scale_factor).round() as u32;
-                let logical_h = (new_size.height as f32 / self.scale_factor).round() as u32;
+                if new_size.width == 0 || new_size.height == 0 {
+                    return;
+                }
+                let raw_w = (new_size.width as f32 / self.scale_factor).round() as u32;
+                let logical_w = (raw_w.max(16) + 15) & !15;
+                let logical_h =
+                    ((new_size.height as f32 / self.scale_factor).round() as u32).max(1);
+                self.scale_factor = new_size.width as f32 / logical_w as f32;
 
-                if let Some(renderer) = self.renderer.as_mut() {
-                    let _ = renderer.resize(new_size.width, new_size.height, logical_w, logical_h);
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = renderer.resize(logical_w, logical_h)
+                {
+                    eprintln!("Resize error: {e}");
+                    return;
                 }
                 if let Some(world) = self.world.as_mut() {
                     world.resize(logical_w as f32, logical_h as f32);
@@ -184,17 +214,34 @@ impl ApplicationHandler for PondApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        const TARGET_FRAME_DURATION: Duration = Duration::from_millis(16);
+        // Battery Optimization: Sleep until the next OS event when occluded or before window init.
+        if self.is_occluded || self.window.is_none() {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
+
+        // Adaptive frame pacing:
+        // - 60 FPS (16ms) during active ripples, fish startle reactions, or mouse interaction.
+        // - 30 FPS (33ms) during serene ambient cruising to cut power and CPU consumption in half.
+        let is_interacting = self.last_interaction_time.elapsed() < Duration::from_millis(600);
+        let is_active = self.world.as_ref().is_some_and(|w| w.is_active()) || is_interacting;
+
+        let target_frame_duration = if is_active {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(33)
+        };
+
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame_time);
 
-        if elapsed >= TARGET_FRAME_DURATION {
+        if elapsed >= target_frame_duration {
             if let Some(w) = self.window.as_ref() {
                 w.request_redraw();
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(now + TARGET_FRAME_DURATION));
+            event_loop.set_control_flow(ControlFlow::WaitUntil(now + target_frame_duration));
         } else {
-            let next_deadline = self.last_frame_time + TARGET_FRAME_DURATION;
+            let next_deadline = self.last_frame_time + target_frame_duration;
             event_loop.set_control_flow(ControlFlow::WaitUntil(next_deadline));
         }
     }

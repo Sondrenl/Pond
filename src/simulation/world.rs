@@ -109,7 +109,7 @@ impl PondWorld {
         // 2. Ripple shockwave propagation: fish touching expanding wave crests get startled
         for ripple in &self.ripples {
             for fish in &mut self.fish {
-                if fish.panic_timer <= 0.0 {
+                if !fish.is_panicking() {
                     let (hx, hy) = fish.head_pos();
                     let dist = ((hx - ripple.x).powi(2) + (hy - ripple.y).powi(2)).sqrt();
                     // If near the advancing wave crest
@@ -142,6 +142,17 @@ impl PondWorld {
             );
         }
     }
+
+    /// Returns true if high-frequency animations (expanding ripples, startled fish)
+    /// are active, indicating that 60 FPS should be targeted.
+    #[inline]
+    pub fn is_active(&self) -> bool {
+        !self.ripples.is_empty()
+            || self
+                .fish
+                .iter()
+                .any(|f| f.is_panicking() || f.fin_flutter > 0.0)
+    }
 }
 
 #[cfg(test)]
@@ -159,10 +170,26 @@ mod tests {
         world.handle_click(fx + 20.0, fy + 20.0);
 
         assert_eq!(world.ripples.len(), 1);
-        assert!(world.fish[0].panic_timer > 0.0);
+        assert!(world.fish[0].is_panicking());
 
         // Update world
         world.update(0.016);
         assert!(world.ripples[0].radius > 4.0);
+    }
+
+    #[test]
+    fn test_world_is_active_transitions() {
+        let mut world = PondWorld::new(800.0, 600.0);
+        assert!(!world.is_active());
+
+        let (fx, fy) = world.fish[0].head_pos();
+        world.handle_click(fx + 20.0, fy);
+        assert!(world.is_active());
+
+        // Advance past ripple duration (1.3s), panic (2.0s), and fin flutter (2.5s)
+        for _ in 0..200 {
+            world.update(0.02);
+        }
+        assert!(!world.is_active());
     }
 }
