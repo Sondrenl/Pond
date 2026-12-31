@@ -17,4 +17,3 @@ target/
 
 # AI & Assistant metadata
 .gemini/
-.agents/
