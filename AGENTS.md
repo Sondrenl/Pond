@@ -1,4 +1,4 @@
-# <Project Name> — Agent Guide
+# Pond — Agent Guide
 
 <1–2 sentence summary of what this project is and its primary constraints.>
 
